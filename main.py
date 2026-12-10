@@ -50,14 +50,15 @@ def main():
     
     #test menu
     message = None
+    message_saved = False
     try:
         while True:
             print("\n----------------------------------------")
             print("person 4 | chat features")
             print("----------------------------------------")
-            print("1. create a message\n2. try a command\n3. save last message\n4. view history\n5. exit")
+            print("1. create a message\n2. try a command\n3. save last message\n4. exit")
             print("----------------------------------------")
-            choice = input("choose an option (1-5): ").strip()
+            choice = input("choose an option (1-4): ").strip()
 
             if choice == "1":
                 print("\ncreate a message")
@@ -66,14 +67,17 @@ def main():
                 text = input("message: ")
                 try:
                     message = create_message(username, text)
+                    message_saved = False
                     print("\nmessage created:")
                     show_message(message)
                 except ValueError as error:
                     print(error)
             elif choice == "2":
                 print("\ntry a command")
-                print("example: /help shows commands; /quit exits\n")
+                print("example: /history shows saved messages; /help lists commands\n")
                 result = handle_command(input("enter a command or message: "))
+                if result == "cleared":
+                    message_saved = False
                 if result == "quit":
                     print("\ngoodbye!")
                     break
@@ -83,16 +87,18 @@ def main():
                 if message is None:
                     print("\nnothing to save yet. choose option 1 to create a message")
                     continue
+                if message_saved:
+                    print("\nthis message has already been saved")
+                    continue
                 if save_history(message):
+                    message_saved = True
                     print("\nmessage saved successfully to chat_history.txt")
                     show_message(message)
             elif choice == "4":
-                view_history()
-            elif choice == "5":
                 print("\ngoodbye!")
                 break
             else:
-                print("choose 1, 2, 3, 4, or 5")
+                print("choose 1, 2, 3, or 4")
     except (KeyboardInterrupt, EOFError):
         print("\nexiting test menu")
 
@@ -117,7 +123,14 @@ def create_message(username, text):
 def handle_command(text):
     text = text.strip()
     if text == "/help":
-        print("\ncommands\n  /help  show commands\n  /quit  leave the chat")
+        print("\ncommands\n  /help     show commands\n  /history  view saved messages\n  /clear    clear saved history\n  /quit     leave the chat")
+        return "skip"
+    if text == "/history":
+        view_history()
+        return "skip"
+    if text == "/clear":
+        if clear_history():
+            return "cleared"
         return "skip"
     if text == "/quit":
         return "quit"
@@ -149,9 +162,11 @@ def view_history():
     try:
         with open("chat_history.txt", "r", encoding="utf-8") as history:
             text = history.read().strip()
+        messages = text.splitlines()
+        print(f"saved messages: {len(messages)}\n")
         if not text:
             print("no saved messages yet")
-        for line in text.splitlines():
+        for line in messages:
             timestamp, separator, message = line.partition("] ")
             try:
                 date = datetime.fromisoformat(timestamp.removeprefix("["))
@@ -161,9 +176,25 @@ def view_history():
             except ValueError:
                 print(f"{line}\n")
     except FileNotFoundError:
+        print("saved messages: 0\n")
         print("no saved messages yet")
     except OSError as error:
         print(f"could not read history: {error}")
+
+
+def clear_history():
+    answer = input("delete all saved messages? type yes to confirm: ").strip().lower()
+    if answer != "yes":
+        print("history was not cleared")
+        return False
+    try:
+        with open("chat_history.txt", "w", encoding="utf-8") as history:
+            history.write("")
+        print("history cleared")
+        return True
+    except OSError as error:
+        print(f"could not clear history: {error}")
+        return False
 
 
 if __name__ == "__main__":
