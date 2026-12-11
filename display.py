@@ -40,6 +40,8 @@ def notify(level, text):
 
 
 def format_time(timestamp):
+    if not timestamp:
+        return "unknown time"    # it was damaged in the saved history
     return f"{datetime.fromisoformat(timestamp).astimezone():%b %d, %Y at %I:%M %p}"
 
 

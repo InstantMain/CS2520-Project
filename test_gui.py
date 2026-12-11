@@ -543,7 +543,7 @@ class HistoryWindowTests(WindowTest):
         self.assertEqual(sorted(shown()), ["apples too", "old apples"])
 
     def test_unreadable_history(self):
-        with mock.patch.object(gui, "list_conversations", side_effect=PermissionError("locked")):
+        with mock.patch.object(gui, "load_history", side_effect=PermissionError("locked")):
             self.open().open_history()
         self.popups.showerror.assert_called_once()
 

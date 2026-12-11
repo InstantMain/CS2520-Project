@@ -6,6 +6,8 @@ import sys
 import threading
 import time
 
+from addresses import LOCAL_ONLY, usable_adapters
+from diagnostics import start_logging
 from display import ask, format_conversation, format_message, format_time, notify, show
 from history import delete_conversation, list_conversations, list_sessions, search_history
 from messages import MAX_USERNAME_LENGTH, clean_text
@@ -226,8 +228,15 @@ def main():
             connection = None
             if choice == "1":
                 port = ask_port()
+                address = None
+                if not usable_adapters():
+                    notify("WARNING", "No usable network connection was found.")
+                    if input("type yes to host for this computer only: ").strip().lower() == "yes":
+                        address = LOCAL_ONLY
+                    else:
+                        continue
                 print("press ctrl+c to exit")
-                connection = host_chat(port, username, notify)
+                connection = host_chat(port, username, notify, address=address)
             elif choice == "2":
                 ip = input("host's ip address: ").strip()
                 if ip:
@@ -250,4 +259,5 @@ def main():
 
 
 if __name__ == "__main__":
+    start_logging()
     main()

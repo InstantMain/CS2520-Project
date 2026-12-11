@@ -47,6 +47,20 @@ def check_legacy(data):
     return {**check_message(data), "local": "", "peer": "", "session": "", "session_start": ""}
 
 
+def check_saved(data, check):
+    # a damaged date shouldn't hide the whole message, so leave the date empty instead
+    if not isinstance(data, dict):
+        raise ValueError("not a saved message")
+    damaged = {}
+    for name in ("timestamp", "session_start"):
+        try:
+            check_timestamp(data.get(name))
+        except ValueError:
+            damaged[name] = ""
+    record = check({**data, **dict.fromkeys(damaged, "2000-01-01T00:00:00+00:00")})
+    return {**record, **damaged} if damaged else record
+
+
 def read_file(path):
     # the id check keeps the same message from showing twice
     check = check_legacy if path == LEGACY_FILE else check_record
@@ -55,13 +69,28 @@ def read_file(path):
         with open(path, "rb") as file:
             for line in file:
                 try:
-                    record = check(read_json(line))
+                    record = check_saved(read_json(line), check)
                     records.setdefault(record["id"], record)
                 except ValueError:
                     continue    # skip blank or damaged lines
     except FileNotFoundError:
         pass
     return list(records.values())
+
+
+def history_version():
+    # changes whenever anything is saved or deleted, so we know when to load it again
+    paths = [LEGACY_FILE]
+    if os.path.isdir(HISTORY_FOLDER):
+        paths += [os.path.join(HISTORY_FOLDER, name) for name in sorted(os.listdir(HISTORY_FOLDER))]
+    version = []
+    for path in paths:
+        try:
+            info = os.stat(path)
+            version.append((path, info.st_mtime_ns, info.st_size))
+        except FileNotFoundError:
+            pass
+    return version
 
 
 def load_history():

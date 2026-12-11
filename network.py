@@ -3,6 +3,7 @@
 # terminal and the window can each show it their own way
 
 import errno
+import ipaddress
 import json
 import os
 import queue
@@ -12,6 +13,8 @@ import threading
 import time
 import uuid
 
+from addresses import (LOCAL_ONLY, in_wsl, is_ambiguous, is_available, is_private, is_usable,
+                       log, usable_adapters)
 from history import save_history
 from messages import (MAX_USERNAME_LENGTH, check_ack, check_message, clean_text, create_ack,
                       create_message, current_timestamp, read_json)
@@ -22,6 +25,7 @@ MAX_LINE_BYTES = 8192    # biggest line we accept from the other user
 SOCKET_TIMEOUT = 5       # seconds to wait when connecting or sending
 CLOSE_WAIT = 0.5         # seconds to wait for the other side when closing
 ACK_TIMEOUT = 10         # seconds before a message with no acknowledgment is unconfirmed
+ADDRESS_CHECK = 5        # seconds between checks that the host's address still works
 POLL_TIME = 0.25         # wait in short steps so ctrl+c and the cancel button work
 
 
@@ -236,51 +240,147 @@ def parse_port(text):
     return port
 
 
-def get_local_ip():
-    # nothing is sent here. this just asks which address the computer would use
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        try:
-            sock.connect(("8.8.8.8", 80))
-            return sock.getsockname()[0]
-        except OSError:
-            return "127.0.0.1"
+def choose_address(requested=None):
+    # returns the address to give to the other user, plus any others that might work.
+    # raises ValueError if there isn't one
+    if requested == LOCAL_ONLY:
+        return LOCAL_ONLY, []
+    adapters = usable_adapters()
+    if requested:
+        if not is_usable(requested) or not is_available(requested):
+            raise ValueError(f"The network address {requested} is not available on this computer "
+                             "anymore. Choose another one")
+        return requested, []
+    if not adapters:
+        raise ValueError("No usable network connection was found, so nobody else could join. "
+                         "Connect to Wi-Fi or Ethernet and try again")
+    return adapters[0].ip, adapters[1:] if is_ambiguous(adapters) else []
 
 
-def host_chat(port, username, notify, cancel=None):
-    # wait for one user to join. returns a Connection, or None if it failed or was cancelled
-    cancel = cancel or threading.Event()
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
+def explain_bind_error(port, error):
+    # returns a short code for the log and an explanation for the user
+    if error.errno == errno.EADDRINUSE:
+        return "PORT_IN_USE", (f"Could not use port {port} because another program or PyChat "
+                               f"window is already using it. Try another one. ({error})")
+    if error.errno in (errno.EACCES, getattr(errno, "WSAEACCES", None)):
+        return "PORT_NOT_ALLOWED", (f"Could not use port {port} because the system reserves it "
+                                    f"or another program has locked it. Try another one. ({error})")
+    return "LISTENER_FAILED", f"Could not use port {port}. Try another one. ({error})"
+
+
+def open_listener(port, local_only):
+    # returns a socket that's ready for someone to connect. raises OSError if it can't
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
         # on windows SO_REUSEADDR would let two programs share a port by mistake
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             server.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         else:
             server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        try:
-            server.bind(("", port))
-            server.listen(1)
-        except OSError as error:
-            notify("ERROR", f"Could not use port {port}. Try another one. ({error})")
-            return None
-
-        notify("INFO", f"Waiting for someone to join. IP: {get_local_ip()}  Port: {port}")
+        # "" listens on every network this computer is connected to
+        server.bind((LOCAL_ONLY if local_only else "", port))
+        server.listen(5)
         # a short timeout lets ctrl+c and cancel work while we wait
         server.settimeout(POLL_TIME)
+        return server
+    except BaseException:
+        server.close()
+        raise
+
+
+def host_chat(port, username, notify, cancel=None, address=None, on_listening=None):
+    # wait for one user to join. returns a Connection, or None if it failed or was cancelled.
+    # address is what to tell the other user (None picks one, LOCAL_ONLY is for testing on one
+    # computer). on_listening(ip, port) is called once people can really connect there
+    cancel = cancel or threading.Event()
+    local_only = address == LOCAL_ONLY
+    try:
+        ip, others = choose_address(address)
+    except ValueError as error:
+        log.error("NO_USABLE_ADDRESS requested=%s", address or "automatic")
+        notify("ERROR", f"{error}.")
+        return None
+    try:
+        server = open_listener(port, local_only)
+    except OSError as error:
+        code, text = explain_bind_error(port, error)
+        log.error("%s tcp port=%s error=%s", code, port, error)
+        notify("ERROR", text)
+        return None
+
+    with server:
+        listen_ip, port = server.getsockname()    # what the listener really uses
+        log.info("LISTENING tcp address=%s port=%s advertised=%s", listen_ip, port, ip)
+        where = ("this computer only (127.0.0.1)" if local_only
+                 else f"every network on this computer ({listen_ip})")
+        notify("INFO", f"Hosting started. Listening on {where}, TCP port {port}.")
+        if in_wsl():
+            log.warning("RUNNING_IN_WSL")
+            notify("WARNING", "PyChat is running inside WSL, which other computers usually can't "
+                              "reach. Run it with Python for Windows instead.")
+        for adapter in others:
+            notify("INFO", f"If that address doesn't work, try {adapter.ip} ({adapter.name}).")
+
+        def announce():
+            if on_listening:
+                on_listening(ip, port)
+            kind = ("this computer only" if local_only else "same network only"
+                    if is_private(ip) else "this is not a private network address")
+            notify("INFO", f"Waiting for someone to join. IP: {ip}  Port: {port}  ({kind})")
+        announce()
+
+        next_check = time.monotonic() + ADDRESS_CHECK
+        missing = False
         while not cancel.is_set():
             try:
-                sock, address = server.accept()
+                sock, peer = server.accept()
             except TimeoutError:
+                # the address changes if the user switches networks while waiting
+                if not local_only and time.monotonic() > next_check:
+                    next_check = time.monotonic() + ADDRESS_CHECK
+                    try:
+                        current, _ = choose_address(address)
+                    except ValueError as error:
+                        if not missing:
+                            log.warning("ADDRESS_LOST address=%s", ip)
+                            notify("WARNING", f"{error}.")
+                        missing = True
+                        continue
+                    # only replace an address that stopped working, not one that still does
+                    if missing or (current != ip and not is_available(ip)):
+                        missing = False
+                        log.info("ADDRESS_CHANGED old=%s new=%s", ip, current)
+                        ip = current
+                        announce()
+                continue
+            except (ConnectionError, InterruptedError) as error:
+                # the other side gave up before we answered. windows reports this here
+                log.warning("CONNECTION_ABORTED error=%s", error)
                 continue
             except OSError as error:
+                log.error("ACCEPT_FAILED error=%s", error)
                 notify("ERROR", f"Could not accept a connection. Try hosting again. ({error})")
                 return None
+            log.info("CONNECTION_ATTEMPT from=%s", peer[0])
+            notify("INFO", f"Connection attempt from {peer[0]}.")
             try:
-                return start_connection(sock, username, cancel)
+                connection = start_connection(sock, username, cancel)
+                log.info("CONNECTED from=%s", peer[0])
+                return connection
             except Cancelled:
                 return None
             except (OSError, ValueError) as error:
-                notify("WARNING", f"Rejected a connection from {address[0]}: {error}. "
+                log.warning("REJECTED from=%s code=%s", peer[0], greeting_code(error))
+                notify("WARNING", f"Rejected a connection from {peer[0]}: {error}. "
                                   "Still waiting for someone to join.")
     return None
+
+
+def greeting_code(error):
+    # what went wrong while trading usernames. the error itself can contain a username
+    if isinstance(error, TimeoutError):
+        return "PEER_TIMEOUT"
+    return "CONNECTION_LOST" if isinstance(error, OSError) else "PROTOCOL_MISMATCH"
 
 
 def connect(ip, port, cancel):
@@ -311,35 +411,64 @@ def connect(ip, port, cancel):
         raise
 
 
+def check_host_address(ip):
+    # raises ValueError for addresses that can never work
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return    # not a number, but it could be the name of a computer
+    if address.version == 6:
+        raise ValueError(f"'{ip}' is not a valid address here, because PyChat only uses IPv4. "
+                         "It should look like 192.168.1.20")
+    if address.is_unspecified or address.is_multicast or ip == "255.255.255.255":
+        raise ValueError(f"'{ip}' is not a valid address to join. Use the IP on the host's screen")
+
+
 def join_chat(ip, port, username, notify, cancel=None):
     # connect to a host. returns a Connection, or None if it failed or was cancelled
     cancel = cancel or threading.Event()
+
+    def fail(code, text):
+        log.error("JOIN_FAILED code=%s tcp to=%s port=%s", code, ip, port)
+        notify("ERROR", text)
+
+    try:
+        check_host_address(ip)
+    except ValueError as error:
+        return fail("INVALID_ADDRESS", f"{error}.")
+    log.info("JOINING tcp to=%s port=%s", ip, port)
     notify("INFO", f"Connecting to {ip}:{port}...")
     try:
         sock = connect(ip, port, cancel)
     except Cancelled:
         return None
     except (socket.gaierror, UnicodeError):
-        notify("ERROR", f"'{ip}' is not a valid address. Check the host's IP address.")
-        return None
+        return fail("INVALID_ADDRESS",
+                    f"'{ip}' is not a valid address. Check the host's IP address.")
     except ConnectionRefusedError:
-        notify("ERROR", "Connection refused. Check the IP address and port, and make sure the "
-                        "host is waiting.")
-        return None
+        return fail("REFUSED", f"Connection refused. The computer at {ip} answered, but nothing "
+                    f"is hosting on TCP port {port}. Check the port, and make sure the host is "
+                    "waiting.")
     except TimeoutError:
-        notify("ERROR", "Connection timed out. Check the host address, port, network, and "
-                        "firewall.")
-        return None
+        return fail("PEER_TIMEOUT", f"Connection timed out. Nothing answered at {ip}, TCP port "
+                    f"{port}. Check that this is the IP on the host's screen, that the host is "
+                    "still waiting, and that both computers are on the same network." + (
+                        "" if not is_usable(ip) or is_private(ip) else " This looks like an internet "
+                        "address. PyChat can't get through a home router by itself."))
     except OSError as error:
-        notify("ERROR", f"Could not connect. Check the host address and your network. ({error})")
-        return None
+        if error.errno in (errno.EHOSTUNREACH, errno.ENETUNREACH):
+            return fail("UNREACHABLE", f"Could not connect. This computer has no network path to "
+                        f"{ip}. Make sure both computers are on the same network. ({error})")
+        return fail("CONNECT_FAILED",
+                    f"Could not connect. Check the host address and your network. ({error})")
     try:
-        return start_connection(sock, username, cancel)
+        connection = start_connection(sock, username, cancel)
+        log.info("CONNECTED to=%s", ip)
+        return connection
     except Cancelled:
         return None
     except (OSError, ValueError) as error:
-        notify("ERROR", f"Could not start the chat: {error}.")
-        return None
+        return fail(greeting_code(error), f"Could not start the chat: {error}.")
 
 
 # --- messaging: send what the user types and pass on what the other user sends ---

@@ -179,7 +179,7 @@ class SocketTests(TempFolderTest):
         self.assertIn("not a valid address", self.output.getvalue())
         with mock.patch.object(network, "connect", side_effect=TimeoutError):
             self.assertIsNone(network.join_chat("192.0.2.1", 5050, "seb", display.notify))
-        self.assertIn("[ERROR] Connection timed out. Check the host address, port, network, and firewall.", self.output.getvalue())
+        self.assertIn("[ERROR] Connection timed out. Nothing answered at 192.0.2.1, TCP port 5050.", self.output.getvalue())
 
     def test_port_in_use(self):
         with socket.socket() as server:

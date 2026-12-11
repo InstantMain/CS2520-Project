@@ -12,16 +12,22 @@ import tkinter.font as tkfont
 from datetime import datetime
 from tkinter import messagebox, ttk
 
+from addresses import LOCAL_ONLY, usable_adapters
+from diagnostics import start_logging
 from display import format_conversation, format_time
-from history import delete_conversation, list_conversations, list_sessions, search_history
+from filters import (CHAT_SORTS, MESSAGE_SORTS, chat_key, filter_chats, filter_messages, list_chats,
+                     matches_dates, parse_date, sort_chats, sort_messages)
+from history import delete_conversation, history_version, load_history, search_history
 from messages import MAX_USERNAME_LENGTH, clean_text
 from network import (DEFAULT_PORT, DELIVERED, NOT_SENT, SENDING, SENT, UNCONFIRMED,
-                     get_local_ip, host_chat, join_chat, parse_port, prepare_message,
+                     host_chat, join_chat, parse_port, prepare_message,
                      receive_messages, transmit_message)
 
 
 APP_NAME = "PyChat"
 POLL_MS = 100            # how often to check for events from the background threads
+FILTER_WAIT_MS = 250     # how long to wait for a pause in typing before searching
+MESSAGES_PER_PAGE = 200  # how many saved messages to show at once
 EVENTS_PER_POLL = 100    # a busy chat shouldn't freeze the window
 
 # --- colors, fonts, and spacing: warm beige and dark blue, like an old internet forum ---
@@ -74,6 +80,16 @@ def set_styles(root):
     style.map("Chosen.Card.TButton", background=[("active", NAVY)])
     # small buttons that sit inside a dark blue header
     style.configure("Header.TButton", padding=(8, 0))
+    style.configure("TCombobox", fieldbackground=FIELD, foreground=TEXT, arrowcolor=TEXT,
+                    selectbackground=FIELD, selectforeground=TEXT, padding=2, **flat)
+    style.configure("TCombobox", background=BUTTON)
+    style.map("TCombobox", fieldbackground=[("readonly", FIELD)],
+              bordercolor=[("focus", NAVY)], lightcolor=[("focus", NAVY)],
+              darkcolor=[("focus", NAVY)])
+    # the list that drops down from a combobox
+    for option, value in (("background", FIELD), ("foreground", TEXT), ("font", FONT),
+                          ("selectBackground", NAVY), ("selectForeground", "white")):
+        root.option_add(f"*TCombobox*Listbox.{option}", value)
     style.configure("TScrollbar", background=BUTTON, troughcolor=PANEL, arrowcolor=TEXT,
                     gripcount=0, **flat)
     style.map("TScrollbar", background=[("disabled", PANEL), ("active", BUTTON_HOVER)],
@@ -263,6 +279,8 @@ class ChatWindow:
         self.worker = None
         self.connection = None    # the current or most recent connection, for the info panel
         self.history = None
+        self.history_settings = {}    # filters and sorting, remembered until the program ends
+        self.addresses = [None]       # what each choice in the address box stands for
         self.posts = 0
         self.unsent = {}          # message id -> text, until it's sent
         self.closing = False
@@ -331,6 +349,13 @@ class ChatWindow:
         self.port = make_entry(inside, 28)
         self.port_hint = add_placeholder(self.port, f"{DEFAULT_PORT} (default)")
         self.ip_label = make_label(inside, "Host's IP address:")
+        # only someone hosting needs to choose an address. it goes where the ip box would be
+        self.address_label = make_label(inside, "Address to share:")
+        self.address = ttk.Combobox(inside, state="readonly", font=FONT, width=28)
+        self.address.bind("<<ComboboxSelected>>",
+                          lambda event: self.address.selection_clear())
+        self.address_label.grid(row=3, column=0, sticky="w", padx=(0, 12), pady=(0, PAD))
+        self.address.grid(row=3, column=1, sticky="ew", pady=(0, PAD))
         for row, label, entry in ((2, make_label(inside, "Username:"), self.username),
                                   (3, self.ip_label, self.ip),
                                   (4, make_label(inside, "Port:"), self.port)):
@@ -426,13 +451,26 @@ class ChatWindow:
             text="Next, you'll get an IP address and port to give to the other person."
             if hosting else "Ask the host for the IP address and port shown on their screen.")
         self.connect_button.config(text="Start hosting" if hosting else "Connect")
-        # only someone joining needs to enter an address
-        for widget in (self.ip_label, self.ip):
-            if hosting:
-                widget.grid_remove()
-            else:
+        # someone joining enters an address, and someone hosting chooses one to share
+        for widget, wanted in ((self.ip_label, not hosting), (self.ip, not hosting),
+                               (self.address_label, hosting), (self.address, hosting)):
+            if wanted:
                 widget.grid()
+            else:
+                widget.grid_remove()
+        if hosting:
+            self.list_addresses()
         self.show_setup()
+
+    def list_addresses(self):
+        # fill the address box, keeping the same choice if it's still there
+        old = self.addresses[max(self.address.current(), 0)]
+        adapters = usable_adapters()
+        names = ["Automatic: " + (adapters[0].ip if adapters else "no network found")]
+        names += [f"{adapter.ip} ({adapter.name})" for adapter in adapters]
+        self.address.config(values=names + ["This computer only (for testing)"])
+        self.addresses = [None] + [adapter.ip for adapter in adapters] + [LOCAL_ONLY]
+        self.address.current(self.addresses.index(old) if old in self.addresses else 0)
 
     def show_setup(self):
         # start in the first box that still needs something
@@ -473,9 +511,14 @@ class ChatWindow:
             self.show_error(f"Could not start: {error}")
             return
         if hosting:
+            address = self.addresses[max(self.address.current(), 0)]
+
+            def on_listening(ip, real_port):
+                self.events.put(("details", f"IP: {ip}  |  Port: {real_port}"))
+
             def open_connection(notify, cancel):
-                self.events.put(("details", f"IP: {get_local_ip()}  |  Port: {port}"))
-                return host_chat(port, username, notify, cancel)
+                return host_chat(port, username, notify, cancel, address=address,
+                                 on_listening=on_listening)
         else:
             def open_connection(notify, cancel):
                 return join_chat(ip, port, username, notify, cancel)
@@ -515,7 +558,7 @@ class ChatWindow:
             self.history.window.lift()
             self.history.refresh()
         else:
-            self.history = HistoryWindow(self.root)
+            self.history = HistoryWindow(self.root, self.history_settings)
 
     def close(self):
         # close sockets and let the background threads finish before the window goes away
@@ -656,30 +699,171 @@ class ChatWindow:
 
 
 # --- saved history window: works whether or not you're connected ---
+ANY_DATE = "Any date"
+ON_DATE = "On date"
+DATE_RANGE = "Date range"
+
+
+class FilterBar:
+    # boxes to search, filter by date, and sort. used for the list of chats and for messages.
+    # settings is a dictionary that remembers the choices after the window closes
+    def __init__(self, parent, search_label, sorts, settings, on_change):
+        self.sorts = sorts
+        self.settings = settings
+        self.on_change = on_change
+        self.defaults = {"search": "", "dates": ANY_DATE, "start": "", "end": "",
+                         "sort": sorts[0]}
+        self.frame = tk.Frame(parent, bg=PANEL)
+        self.frame.pack(fill="x", pady=(0, 4))
+        self.frame.columnconfigure(1, weight=1)
+        self.values = {name: tk.StringVar(self.frame, settings.get(name, value))
+                       for name, value in self.defaults.items()}
+
+        self.search = self.add_row(0, search_label, make_entry(self.frame, 20), "search")
+        self.dates = self.add_row(1, "Dates:", self.make_choice((ANY_DATE, ON_DATE, DATE_RANGE)),
+                                  "dates")
+        self.start_label = make_label(self.frame, "")
+        self.start = self.add_row(2, self.start_label, make_entry(self.frame, 12), "start")
+        self.end_label = make_label(self.frame, "To:")
+        self.end = self.add_row(3, self.end_label, make_entry(self.frame, 12), "end")
+        self.sort = self.add_row(4, "Sort:", self.make_choice(sorts), "sort")
+        make_button(self.frame, "Reset filters", self.reset).grid(
+            row=4, column=2, padx=(PAD, 0), pady=(0, 4))
+        # says what's being shown, so a filter that's on is never a surprise
+        self.summary = tk.Label(parent, bg=PANEL, fg=MUTED, font=FONT, anchor="w",
+                                justify="left", padx=0)
+        self.summary.pack(fill="x", pady=(0, 4))
+        self.summary.bind("<Configure>",
+                          lambda event: self.summary.config(wraplength=event.width))
+
+        self.timer = None
+        self.show_date_boxes()
+        for value in self.values.values():
+            value.trace_add("write", self.changed)
+        for entry in (self.search, self.start, self.end):
+            entry.bind("<Return>", lambda event: self.apply())
+        self.frame.bind("<Destroy>", lambda event: self.stop_timer())
+
+    def make_choice(self, choices):
+        box = ttk.Combobox(self.frame, values=choices, state="readonly", font=FONT, width=14)
+        # show the choice normally instead of highlighting it like selected text
+        box.bind("<<ComboboxSelected>>", lambda event: box.selection_clear())
+        return box
+
+    def add_row(self, row, label, widget, name):
+        if isinstance(label, str):
+            label = make_label(self.frame, label)
+        label.grid(row=row, column=0, sticky="w", padx=(0, PAD), pady=(0, 4))
+        widget.config(textvariable=self.values[name])
+        widget.grid(row=row, column=1, sticky="ew", pady=(0, 4),
+                    columnspan=1 if name == "sort" else 2)
+        return widget
+
+    def show_date_boxes(self):
+        # only show the boxes that are needed
+        mode = self.values["dates"].get()
+        self.start_label.config(text="Day:" if mode == ON_DATE else "From:")
+        for widgets, wanted in (((self.start_label, self.start), mode != ANY_DATE),
+                                ((self.end_label, self.end), mode == DATE_RANGE)):
+            for widget in widgets:
+                if wanted:
+                    widget.grid()
+                else:
+                    widget.grid_remove()
+
+    def changed(self, *args):
+        # wait for a pause in typing, so long histories don't get sorted for every letter
+        for name, value in self.values.items():
+            self.settings[name] = value.get()
+        self.show_date_boxes()
+        self.stop_timer()
+        self.timer = self.frame.after(FILTER_WAIT_MS, self.apply)
+
+    def stop_timer(self):
+        if self.timer:
+            self.frame.after_cancel(self.timer)
+            self.timer = None
+
+    def apply(self):
+        self.stop_timer()
+        self.on_change()
+
+    def reset(self):
+        for name, value in self.defaults.items():
+            self.values[name].set(value)
+        self.apply()
+
+    def text(self):
+        return self.values["search"].get().strip()
+
+    def order(self):
+        return self.values["sort"].get()
+
+    def date_range(self):
+        # returns the first and last day, where None means no limit. raises ValueError
+        mode = self.values["dates"].get()
+        if mode == ANY_DATE:
+            return None, None
+        start = parse_date(self.values["start"].get())
+        if mode == ON_DATE:
+            return start, start
+        end = parse_date(self.values["end"].get())
+        if start and end and start > end:
+            raise ValueError("The first date is after the last date")
+        return start, end
+
+    def is_active(self):
+        return bool(self.text()) or self.date_range() != (None, None)
+
+    def show_summary(self, text):
+        start, end = self.date_range()
+        parts = [text]
+        if self.text():
+            parts.append(f'matching "{self.text()}"')
+        if start and start == end:
+            parts.append(f"on {start}")
+        elif start or end:
+            parts.append(f"from {start or 'the beginning'} to {end or 'now'}")
+            if self.values["dates"].get() == DATE_RANGE:
+                parts[-1] += " (inclusive)"
+        elif self.values["dates"].get() != ANY_DATE:
+            parts.append("enter a date as year-month-day")
+        parts.append(self.order())
+        self.summary.config(text="  |  ".join(parts), fg=NAVY if self.is_active() else MUTED)
+
+    def show_problem(self, error):
+        self.summary.config(text=f"{error}.", fg=LEVEL_COLORS["ERROR"])
+
+
 class HistoryWindow:
-    def __init__(self, parent):
+    def __init__(self, parent, settings=None):
+        settings = {} if settings is None else settings
         self.window = tk.Toplevel(parent, bg=PAGE, padx=GAP, pady=GAP)
         self.window.title("Saved history")
-        self.window.geometry("860x520")
-        self.window.minsize(720, 400)
+        self.window.geometry("1000x680")
+        self.window.minsize(860, 560)
+        self.records = []      # everything saved, in the order it was saved
+        self.version = None    # what the saved files looked like when we loaded them
+        self.visible = set()   # the chats in the list
+        self.rows = {"all": {}}
+        self.found = []        # the messages that match, in the order to show them
+        self.shown = 0         # how many of them are on screen so far
+        self.choice = {}
 
-        search_box, inside = make_panel(self.window, "Search saved messages")
-        search_box.pack(fill="x", pady=(0, GAP))
-        self.search = make_entry(inside, 30)
-        self.search.pack(side="left")
-        self.search.bind("<Return>", lambda event: self.show())
-        make_button(inside, "Search", self.show).pack(side="left", padx=PAD)
-        make_button(inside, "Clear search", self.clear_search).pack(side="left")
-        make_button(inside, "Refresh", self.refresh).pack(side="right")
-
-        list_box, inside = make_panel(self.window, "Conversations")
+        list_box, inside = make_panel(self.window, "Chats")
         list_box.pack(side="left", fill="y", padx=(0, GAP))
-        self.delete_button = make_button(inside, "Delete conversation...", self.delete)
-        self.delete_button.pack(side="bottom", fill="x", pady=(PAD, 0))
+        list_box.pack_propagate(False)    # long filter summaries shouldn't make it wider
+        list_box.config(width=340)
+        self.chat_bar = FilterBar(inside, "Title or name:", CHAT_SORTS,
+                                  settings.setdefault("chats", {}), self.show_chats)
+        buttons = tk.Frame(inside, bg=PANEL)
+        buttons.pack(side="bottom", fill="x", pady=(PAD, 0))
+        make_button(buttons, "Refresh", self.refresh).pack(side="left", padx=(0, PAD))
+        self.delete_button = make_button(buttons, "Delete conversation...", self.delete)
+        self.delete_button.pack(side="left", fill="x", expand=True)
         border = make_border(inside)
         border.pack(fill="both", expand=True)
-        self.tree = ttk.Treeview(border, show="tree", selectmode="browse")
-        self.tree.column("#0", width=270)
+        self.tree = ttk.Treeview(border, show="tree", selectmode="browse", height=4)
         bar = ttk.Scrollbar(border, command=self.tree.yview)
         self.tree.config(yscrollcommand=bar.set)
         bar.pack(side="right", fill="y")
@@ -688,59 +872,142 @@ class HistoryWindow:
 
         box, inside = make_panel(self.window, "Messages")
         box.pack(side="left", fill="both", expand=True)
-        self.count = make_label(inside, "")
-        self.count.pack(fill="x", pady=(0, 4))
+        self.message_bar = FilterBar(inside, "Text:", MESSAGE_SORTS,
+                                     settings.setdefault("messages", {}), self.show)
+        self.search = self.message_bar.search
+        self.count = self.message_bar.summary
+        self.more_button = make_button(inside, "Show more messages", self.show_more)
         area = tk.Frame(inside, bg=PANEL)
         area.pack(fill="both", expand=True)
+        self.area = area
         self.text = make_text(area, 10)
         self.refresh()
 
+    # --- loading ---
+    def load(self):
+        # returns False if the saved files couldn't be read
+        try:
+            version = history_version()    # first, so we never miss a change while loading
+            if version != self.version:
+                self.records = load_history()
+                self.version = version
+            return True
+        except OSError as error:
+            self.version = None
+            self.records = []
+            messagebox.showerror("Saved history", f"Could not read the saved history.\n\n{error}",
+                                 parent=self.window)
+            return False
+
     def refresh(self):
-        # each row remembers which messages it stands for. the first row is everything
+        self.version = None
+        self.load()
+        self.show_chats()
+
+    # --- the list of chats. each row remembers which messages it stands for ---
+    def show_chats(self):
+        bar = self.chat_bar
+        try:
+            start, end = bar.date_range()
+        except ValueError as error:
+            bar.show_problem(error)
+            return
+        chats = list_chats(self.records)
+        matching = sort_chats(filter_chats(chats, bar.text(), start, end), bar.order())
+        self.visible = {chat_key(chat) for chat in matching}
         self.rows = {"all": {}}
         self.tree.delete(*self.tree.get_children())
-        self.tree.insert("", "end", "all", text="All conversations")
-        try:
-            for entry in list_conversations():
-                local, peer = entry["local"], entry["peer"]
-                row = self.tree.insert(
-                    "", "end", open=True,
-                    text=f"{format_conversation(local, peer)} ({entry['count']})")
-                self.rows[row] = {"local": local, "peer": peer}
-                for session in list_sessions(local, peer) if peer else []:
+        self.tree.insert("", "end", "all", text="All matching conversations" if bar.is_active()
+                         else "All conversations")
+        for chat in matching:
+            people = {"local": chat["local"], "peer": chat["peer"]}
+            row = self.tree.insert("", "end", open=True, text=f"{chat['title']} ({chat['count']})")
+            self.rows[row] = people
+            for session in chat["sessions"]:
+                if matches_dates(session, start, end):
                     child = self.tree.insert(
                         row, "end", text=f"{format_time(session['start'])} ({session['count']})")
-                    self.rows[child] = {"local": local, "peer": peer,
-                                        "session": session["session"]}
-        except OSError as error:
-            self.show_error("Could not read the saved history.", error)
-        self.tree.selection_set("all")    # this also calls show()
+                    self.rows[child] = {**people, "session": session["session"]}
+        if not chats:
+            bar.show_summary("No saved chats yet")
+        elif not matching:
+            bar.show_summary("No chats match these filters")
+        else:
+            bar.show_summary(f"{len(matching)} of {len(chats)} chats")
+        # stay on the same chat if it's still in the list
+        row = next((row for row, choice in self.rows.items() if choice == self.choice), "all")
+        self.tree.see(row)
+        self.tree.selection_set(row)    # this also calls show()
 
     def selected(self):
         rows = self.tree.selection()
-        return self.rows[rows[0]] if rows else {}
+        return self.rows.get(rows[0], {}) if rows else {}
+
+    # --- the messages in the selected chat ---
+    def in_choice(self, record):
+        key = chat_key(record)
+        if not self.choice:
+            return key in self.visible
+        return (key == chat_key(self.choice)
+                and self.choice.get("session", record["session"]) == record["session"])
 
     def show(self):
-        choice = self.selected()
-        self.delete_button.config(state="normal" if choice else "disabled")
-        clear_text(self.text)
+        self.choice = self.selected()
+        self.delete_button.config(state="normal" if self.choice else "disabled")
+        bar = self.message_bar
         try:
-            found = search_history(text=self.search.get().strip(), **choice)
-        except OSError as error:
-            self.show_error("Could not read the saved history.", error)
+            start, end = bar.date_range()
+        except ValueError as error:
+            # don't leave another chat's messages on screen while the date is being fixed
+            self.found, self.shown = [], 0
+            clear_text(self.text)
+            self.more_button.pack_forget()
+            bar.show_problem(error)
             return
-        self.count.config(text=f"{len(found)} messages found" if found
-                          else "No saved messages found")
-        for number, record in enumerate(found, 1):
-            # when looking at everything, say which conversation each message is from
-            note = "" if choice else f"  |  {format_conversation(record['local'], record['peer'])}"
-            mine = record["username"] == record["local"]
-            add_text(self.text, *message_parts(record, number, mine, note))
+        if not self.load():
+            return
+        # a chat that started after the list was made should still count as visible
+        if not self.chat_bar_active():
+            self.visible = {chat_key(record) for record in self.records}
+        records = [record for record in self.records if self.in_choice(record)]
+        self.found = sort_messages(filter_messages(records, bar.text(), start, end), bar.order())
+        self.shown = 0
+        clear_text(self.text)
+        self.show_more()
         self.text.see("1.0")
+        if not self.found:
+            empty = "No messages match these filters." if records else "No saved messages."
+            add_text(self.text, f"\n{empty}\n", "note")
 
-    def clear_search(self):
-        self.search.delete(0, "end")
-        self.show()
+    def chat_bar_active(self):
+        try:
+            return self.chat_bar.is_active()
+        except ValueError:
+            return True    # still typing a date
+
+    def show_more(self):
+        # only add some at a time, because thousands of messages would freeze the window
+        page = self.found[self.shown:self.shown + MESSAGES_PER_PAGE]
+        parts = []
+        for number, record in enumerate(page, self.shown + 1):
+            # when looking at everything, say which conversation each message is from
+            note = ("" if self.choice else
+                    f"  |  {format_conversation(record['local'], record['peer'])}")
+            mine = record["username"] == record["local"]
+            parts += message_parts(record, number, mine, note)
+        if parts:
+            top = self.text.index("@0,0")
+            add_text(self.text, *parts)
+            self.text.yview(top)    # stay where the user was reading
+        self.shown += len(page)
+        total = len(self.found)
+        self.message_bar.show_summary(
+            "No messages" if not total else f"{total} messages" if self.shown == total
+            else f"Showing {self.shown} of {total} messages")
+        if self.shown < total:
+            self.more_button.pack(side="bottom", pady=(PAD, 0), before=self.area)
+        else:
+            self.more_button.pack_forget()
 
     def delete(self):
         choice = self.selected()
@@ -756,16 +1023,14 @@ class HistoryWindow:
                     "This only affects this computer.",
                     icon="warning", default="no", parent=self.window):
                 delete_conversation(local, peer)
-                self.clear_search()
                 self.refresh()
         except OSError as error:
-            self.show_error("Could not delete the conversation.", error)
-
-    def show_error(self, text, error):
-        messagebox.showerror("Saved history", f"{text}\n\n{error}", parent=self.window)
+            messagebox.showerror("Saved history", f"Could not delete the conversation.\n\n{error}",
+                                 parent=self.window)
 
 
 def main():
+    start_logging()
     root = tk.Tk()
     window = ChatWindow(root)
 
