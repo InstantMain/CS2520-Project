@@ -91,7 +91,7 @@ The chat screen has these areas, and Status is on every screen:
 | Connection | Shows what's happening, the host's IP and port while waiting, and the Cancel or Disconnect button |
 | Conversation | Shows messages and has the box you type in, plus the **Saved history** and **Hide info** buttons |
 | Info | Your name, who you're connected to, for how long, and message counts. Hide it to give the conversation more room |
-| Status | Warnings, errors, and connection events |
+| Status | Warnings, errors, and connection events. Its title bar always shows the connection status: Not connected, Connecting (or Waiting for someone to join), or Connected |
 
 | Shortcut | What it does |
 | --- | --- |

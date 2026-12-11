@@ -42,6 +42,9 @@ MUTED = "#625a48"
 LEVEL_COLORS = {"INFO": NAVY, "WARNING": "#754a00", "ERROR": "#9a0000"}
 STATE_COLORS = {SENDING: MUTED, SENT: MUTED, DELIVERED: "#2c5530",
                 UNCONFIRMED: LEVEL_COLORS["WARNING"], NOT_SENT: LEVEL_COLORS["ERROR"]}
+# the dot beside the connection status, which sits on a dark blue header
+DOT_COLORS = {"idle": "#b5b5b5", "connecting": "#ffc94d", "connected": "#7ddc84",
+              "stopping": "#ffc94d", "failed": "#b5b5b5"}
 FAMILY = "Verdana"
 FONT = (FAMILY, 9)              # messages, labels, buttons, and boxes
 BOLD = (FAMILY, 9, "bold")      # headers
@@ -359,6 +362,11 @@ class ChatWindow:
     def build_status_panel(self):
         box, inside = make_panel(self.root, "Status")
         box.pack(side="bottom", fill="x", pady=(GAP, 0))
+        # the connection status is in the header, so it's visible on every page
+        self.state_label = tk.Label(box.header, bg=NAVY, fg="white", font=BOLD, padx=0)
+        self.state_label.pack(side="right", padx=(0, PAD))
+        self.state_dot = tk.Label(box.header, text="\u25cf", bg=NAVY, font=BOLD, padx=0)
+        self.state_dot.pack(side="right", padx=(0, 4))
         self.status = make_text(inside, 4)
 
     def build_info_panel(self):
@@ -524,11 +532,14 @@ class ChatWindow:
 
     # --- keeping the window up to date ---
     def set_state(self, state):
-        # idle, connecting, connected, or stopping. only idle allows a new connection
+        # idle, connecting, connected, stopping, or failed. only idle allows a new connection.
+        # failed means connecting didn't work, but the background thread hasn't finished yet
         self.state = state
-        words = {"idle": "Back to setup", "connecting": "Cancel"}
+        self.state_label.config(text=self.state_text())
+        self.state_dot.config(fg=DOT_COLORS[state])
+        words = {"idle": "Back to setup", "connecting": "Cancel", "failed": "Cancel"}
         self.leave_button.config(text=words.get(state, "Disconnect"),
-                                 state="disabled" if state == "stopping" else "normal")
+                                 state="disabled" if state in ("stopping", "failed") else "normal")
         self.send_button.config(state="normal" if state == "connected" else "disabled")
         if state != "connecting":
             self.details.config(text="")
@@ -538,10 +549,22 @@ class ChatWindow:
             self.banner.config(text=f"Connected to {self.connection.peer}")
         elif state == "stopping":
             self.banner.config(text="Disconnecting..." if self.connection else "Cancelling...")
+        elif state == "failed":
+            self.banner.config(text="Not connected")
         elif self.connection:
             self.banner.config(text=f"{self.connection.status}. Your chat with "
                                     f"{self.connection.peer} has ended.")
         self.update_info()
+
+    def state_text(self):
+        # the connection status in words
+        if self.state == "connecting":
+            return "Waiting for someone to join" if self.mode == "host" else "Connecting..."
+        if self.state == "connected":
+            return f"Connected to {self.connection.peer}"
+        if self.state == "stopping":
+            return "Disconnecting..." if self.connection else "Cancelling..."
+        return "Not connected"
 
     def update_info(self):
         if self.connection:
@@ -551,8 +574,7 @@ class ChatWindow:
         for value in self.info.values():
             value.config(text="-")
         self.info["Your name"].config(text=self.username.get().strip() or "-")
-        words = {"idle": "Not connected", "connecting": "Connecting", "stopping": "Cancelling"}
-        self.info["Status"].config(text=words.get(self.state, "-"))
+        self.info["Status"].config(text=self.state_text())
 
     def add_status(self, level, text):
         add_text(self.status, f"{datetime.now():%I:%M:%S %p}  [{level}] {text}\n", level)
@@ -588,6 +610,8 @@ class ChatWindow:
             level, text = data
             # an error while connecting means it failed, so the user has to do something
             if level == "ERROR" and self.state == "connecting":
+                # the popup waits for a click, so stop saying "connecting" before it opens
+                self.set_state("failed")
                 self.show_error(text)
             else:
                 self.add_status(level, text)

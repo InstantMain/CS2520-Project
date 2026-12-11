@@ -409,6 +409,41 @@ class PageTests(WindowTest):
         self.wait_for(lambda: window.state == "idle")
         self.assertEqual(window.details.cget("text"), "")
 
+    def test_connection_status(self):
+        window = self.open("seb")
+        shown = lambda: window.state_label.cget("text")
+        self.assertEqual(shown(), "Not connected")
+
+        # joining: connecting, then not connected by the time the error popup opens
+        window.choose("join")
+        window.ip.insert(0, "1.2.3.4")
+        during = []
+        self.popups.showerror.side_effect = lambda *args, **kwargs: during.append(shown())
+
+        def time_out(ip, port, username, notify, cancel):
+            notify("ERROR", "Connection timed out.")
+        with mock.patch.object(gui, "join_chat", side_effect=time_out):
+            window.connect()
+            self.assertEqual(shown(), "Connecting...")
+            self.wait_for(lambda: window.state == "idle")
+        self.assertEqual(during, ["Not connected"])
+        self.assertEqual(shown(), "Not connected")
+
+        # hosting: waiting until someone joins, and not connected once they leave
+        window.choose("host")
+        window.port.insert(0, str(free_port()))
+        window.connect()
+        self.assertEqual(shown(), "Waiting for someone to join")
+        window.leave_button.invoke()
+        self.wait_for(lambda: window.state == "idle")
+        guest = self.open("alex")
+        self.connect(window, guest)
+        self.assertEqual(shown(), "Connected to alex")
+        self.assertEqual(guest.state_label.cget("text"), "Connected to seb")
+        guest.leave_button.invoke()
+        self.wait_for(lambda: window.state == "idle")
+        self.assertEqual(shown(), "Not connected")
+
     def test_hiding_info(self):
         host, guest = self.pair()
         host.info_button.invoke()
