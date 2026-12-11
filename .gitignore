@@ -19,8 +19,18 @@ env/
 
 # generated chat files
 /messages.json
-/chat_history.txt
+chat_history.txt
+chat_history/
 *.log
+
+# local logs and task notes
+/[Aa][Ll][Oo][Gg]*.txt
+/[Aa][Ll][Oo][Gg]*.md
+/[Tt][Oo][Dd][Oo]*.txt
+/[Tt][Oo][Dd][Oo]*.md
+/scratch*.txt
+/scratch*.md
+/notes.local.*
 
 # editor and system files
 .vscode/

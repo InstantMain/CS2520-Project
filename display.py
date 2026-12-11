@@ -1,4 +1,5 @@
-# display: format messages and print without the two threads mixing their output
+# display: format messages for both versions of the program, and print in the terminal
+# without the two threads mixing their output
 
 import threading
 from datetime import datetime
@@ -33,9 +34,24 @@ def ask(prompt):
         current_prompt = ""
 
 
-def format_message(message):
+def notify(level, text):
+    # level is INFO, WARNING, or ERROR
+    show(f"[{level}] {text}")
+
+
+def format_time(timestamp):
+    return f"{datetime.fromisoformat(timestamp).astimezone():%b %d, %Y at %I:%M %p}"
+
+
+def format_conversation(local, peer):
+    # messages saved by older versions didn't record who was in the conversation
+    return f"{local} with {peer}" if peer else "Older messages (participants not recorded)"
+
+
+def format_message(message, state=""):
     # the name always comes from the message itself, never from who is typing
-    timestamp = datetime.fromisoformat(message["timestamp"]).astimezone()
-    header = f"{message['username']} | {timestamp:%b %d, %Y at %I:%M %p}"
+    header = f"{message['username']} | {format_time(message['timestamp'])}"
+    if state:
+        header += f" | {state}"
     body = fill(message["text"], width=68, initial_indent="  ", subsequent_indent="  ")
     return f"\n{header}\n{body}\n"

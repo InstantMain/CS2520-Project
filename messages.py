@@ -26,6 +26,27 @@ def clean_text(value, name, limit):
     return value
 
 
+def check_id(value):
+    if not isinstance(value, str) or str(uuid.UUID(value)) != value:
+        raise ValueError("invalid id")
+
+
+def check_timestamp(value):
+    if not isinstance(value, str):
+        raise ValueError("timestamp must be text")
+    try:
+        date = datetime.fromisoformat(value)
+        date.astimezone()
+    except (OverflowError, OSError):
+        raise ValueError("invalid timestamp")
+    if date.tzinfo is None:
+        raise ValueError("timestamp has no timezone")
+
+
+def current_timestamp():
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
 def check_message(message):
     # make sure a message has every field and that each one is valid
     if not isinstance(message, dict) or message.get("type") != "message":
@@ -37,18 +58,20 @@ def check_message(message):
         "text": clean_text(message.get("text"), "message", MAX_MESSAGE_LENGTH),
         "timestamp": message.get("timestamp"),
     }
-    if not isinstance(clean["id"], str) or not isinstance(clean["timestamp"], str):
-        raise ValueError("id and timestamp must be text")
-    if str(uuid.UUID(clean["id"])) != clean["id"]:
-        raise ValueError("invalid message id")
-    try:
-        date = datetime.fromisoformat(clean["timestamp"])
-        date.astimezone()
-    except (OverflowError, OSError):
-        raise ValueError("invalid timestamp")
-    if date.tzinfo is None:
-        raise ValueError("timestamp has no timezone")
+    check_id(clean["id"])
+    check_timestamp(clean["timestamp"])
     return clean
+
+
+def create_ack(message_id):
+    # an acknowledgment tells the other side that we received one of their messages
+    return {"type": "ack", "id": message_id}
+
+
+def check_ack(ack):
+    # returns the id of the message it's about. raises ValueError if it isn't valid
+    check_id(ack.get("id"))
+    return ack["id"]
 
 
 def create_message(username, text):
@@ -57,7 +80,7 @@ def create_message(username, text):
         "id": str(uuid.uuid4()),
         "username": username,
         "text": text.replace("\t", " "),
-        "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "timestamp": current_timestamp(),
     })
 
 
@@ -65,5 +88,5 @@ def read_json(line):
     # turn bytes into python data. anything broken becomes a ValueError
     try:
         return json.loads(line.decode("utf-8"))
-    except RecursionError:
-        raise ValueError("json is nested too deeply")
+    except (ValueError, RecursionError):
+        raise ValueError("not valid json")
