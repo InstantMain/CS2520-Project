@@ -38,7 +38,18 @@ python main.py
 | 6 | | Press Enter to use port 5050 |
 
 Both terminals should now say `connected to` and the other user's name. Type a message
-and press Enter to send it.
+and press Enter to send it. Every message is shown with its sender's name and the time:
+
+```
+You > hello
+
+alex | Dec 11, 2026 at 02:30 PM
+  hello
+```
+
+Running both from the same folder makes them share one history file, so `/clear` in either
+one deletes it for both. To keep them separate, run the second copy from another folder with
+`python path/to/main.py`.
 
 ## Chat between two computers
 
@@ -48,8 +59,8 @@ and press Enter to send it.
    are using (private or public).
 4. **Join:** choose `2` and enter the host's IP and port.
 
-The host can press Ctrl+C to stop waiting. Once two users are connected, nobody else can
-join.
+Press Ctrl+C at any time to close the program, including while waiting for someone to join.
+Once two users are connected, nobody else can join.
 
 ### Finding the host's IP
 
@@ -72,7 +83,7 @@ Use these while connected. Anything that doesn't start with `/` is sent as a mes
 | `/search hello` | Show saved messages containing "hello" |
 | `/user alex` | Show saved messages from alex |
 | `/clear` | Delete the history on this computer, after asking you to confirm |
-| `/quit` | Leave the chat and close the program |
+| `/quit` | Leave the chat and close the program (Ctrl+C does the same) |
 
 History is saved in `chat_history.txt`, in the folder you run the program from. Each
 computer keeps its own copy, so `/clear` doesn't affect the other user.
@@ -95,8 +106,10 @@ Each message is one line of JSON:
   message ends.
 - **Unique ID:** keeps the same message from being saved twice, while still allowing the
   same text to be sent again.
-- **Limits:** usernames can be up to 30 characters and messages up to 500. Invalid
-  messages are ignored.
+- **Limits:** usernames can be up to 30 characters and messages up to 500. Invalid messages
+  are ignored.
+- **Different names:** two users with the same name can't connect, so it is always clear who
+  sent a message.
 
 ## Troubleshooting
 
@@ -105,6 +118,7 @@ Each message is one line of JSON:
 | No answer | Check the IP, that both computers are on the same network, and the host's firewall |
 | Connection refused | Check that the ports match and the host is still waiting |
 | Port already in use | Host on another port, such as 5051, and have the other user enter it too |
+| Both users have the same name | One user restarts the program and picks another name |
 | Not a valid address | Check the IP for typos |
 | Nothing works on campus Wi-Fi | Guest and campus networks often block this, so use a phone hotspot or home Wi-Fi |
 
@@ -113,9 +127,11 @@ Each message is one line of JSON:
 - Only two users can chat at a time.
 - Both users must be on the same network.
 - Messages are not encrypted, so don't send anything private.
-- If a message arrives while you are typing, your text disappears from view. It is still
-  sent when you press Enter.
-- Users should pick different names, since `/user` can't tell matching names apart.
+- If a message arrives while you are typing, it appears below what you typed and a new
+  `You >` prompt is shown. The new prompt looks empty, but your text is kept and is sent
+  when you press Enter. Python's `input()` can't redraw unfinished text.
+- There are no delivery receipts. A message sent just as the other user loses connection is
+  saved in your history even if they never got it.
 
 ## Demo
 
@@ -131,13 +147,20 @@ Each message is one line of JSON:
 python -m unittest -v
 ```
 
-The tests cover message checks, connections, history, and full conversations between
-copies of the program on one computer.
+The tests cover message checks, connections, history, Ctrl+C, sender names, and full
+conversations between copies of the program on one computer.
+
+All tests should pass in about 10 seconds. They need to create temporary folders and use local ports. A `PermissionError` about a
+temporary folder means the computer or sandbox is blocking that. It is not a chat bug.
 
 ## Project files
 
 | File | Purpose |
 | --- | --- |
-| `main.py` | The chat program |
+| `main.py` | Menus, prompts, commands, and the chat loop. Run this one |
+| `network.py` | Hosting, joining, sending, and receiving |
+| `messages.py` | Creating and checking messages |
+| `history.py` | Saving, loading, searching, and clearing history |
+| `display.py` | Formatting messages and printing safely from two threads |
 | `test_main.py` | Automated tests |
 | `chat_history.txt` | Your saved messages, created when you chat and not uploaded to GitHub |
