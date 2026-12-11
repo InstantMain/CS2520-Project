@@ -88,9 +88,9 @@ The chat screen has these areas, and Status is on every screen:
 
 | Area | What it does |
 | --- | --- |
-| Connection | Shows the host's IP and port while waiting, and the Cancel or Disconnect button |
-| Conversation | Shows messages and has the box you type in |
-| Info | Who is connected, for how long, and message counts |
+| Connection | Shows what's happening, the host's IP and port while waiting, and the Cancel or Disconnect button |
+| Conversation | Shows messages and has the box you type in, plus the **Saved history** and **Hide info** buttons |
+| Info | Your name, who you're connected to, for how long, and message counts. Hide it to give the conversation more room |
 | Status | Warnings, errors, and connection events |
 
 | Shortcut | What it does |

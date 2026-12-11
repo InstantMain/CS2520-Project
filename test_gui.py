@@ -102,7 +102,7 @@ class WindowTest(unittest.TestCase):
                           window.conversation.get("1.0", "end"), re.MULTILINE)
 
     def banner(self, window):
-        return window.banner.cget("text")
+        return window.banner.cget("text") + " " + window.details.cget("text")
 
     def page(self, window):
         self.pump()
@@ -395,6 +395,30 @@ class PageTests(WindowTest):
                 self.wait_for(lambda: window.state == "idle")
             expected = (5050, "seb") if mode == "host" else ("1.2.3.4", 5050, "seb")
             self.assertEqual(start.call_args[0][:len(expected)], expected)
+
+    def test_waiting_details_are_separate(self):
+        window = self.open("seb")
+        port = free_port()
+        window.choose("host")
+        window.port.insert(0, str(port))
+        window.connect()
+        self.wait_for(lambda: window.banner.cget("text") == "Waiting for someone to join")
+        self.assertEqual(self.info(window, "Your name"), "seb")    # known before connecting
+        self.assertRegex(window.details.cget("text"), rf"^IP: [\d.]+  \|  Port: {port}$")
+        window.leave_button.invoke()
+        self.wait_for(lambda: window.state == "idle")
+        self.assertEqual(window.details.cget("text"), "")
+
+    def test_hiding_info(self):
+        host, guest = self.pair()
+        host.info_button.invoke()
+        self.assertEqual(host.info_box.winfo_manager(), "")
+        self.assertEqual(host.info_button.cget("text"), "Show info")
+        self.say(guest, "hi")
+        self.wait_for(lambda: self.info(host, "Messages received") == "1")    # still updating
+        host.info_button.invoke()
+        self.assertEqual(host.info_box.winfo_manager(), "pack")
+        self.assertEqual(host.info_button.cget("text"), "Hide info")
 
     def test_history_from_the_first_page(self):
         window = self.open()

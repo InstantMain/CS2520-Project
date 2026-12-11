@@ -15,8 +15,9 @@ from tkinter import messagebox, ttk
 from display import format_conversation, format_time
 from history import delete_conversation, list_conversations, list_sessions, search_history
 from messages import MAX_USERNAME_LENGTH, clean_text
-from network import (DEFAULT_PORT, DELIVERED, NOT_SENT, SENDING, SENT, UNCONFIRMED, host_chat,
-                     join_chat, parse_port, prepare_message, receive_messages, transmit_message)
+from network import (DEFAULT_PORT, DELIVERED, NOT_SENT, SENDING, SENT, UNCONFIRMED,
+                     get_local_ip, host_chat, join_chat, parse_port, prepare_message,
+                     receive_messages, transmit_message)
 
 
 APP_NAME = "PyChat"
@@ -41,9 +42,10 @@ MUTED = "#625a48"
 LEVEL_COLORS = {"INFO": NAVY, "WARNING": "#754a00", "ERROR": "#9a0000"}
 STATE_COLORS = {SENDING: MUTED, SENT: MUTED, DELIVERED: "#2c5530",
                 UNCONFIRMED: LEVEL_COLORS["WARNING"], NOT_SENT: LEVEL_COLORS["ERROR"]}
-FONT = ("Verdana", 9)
-BOLD = ("Verdana", 9, "bold")
-TITLE = ("Verdana", 12, "bold")
+FAMILY = "Verdana"
+FONT = (FAMILY, 9)              # messages, labels, buttons, and boxes
+BOLD = (FAMILY, 9, "bold")      # headers
+TITLE = (FAMILY, 12, "bold")    # page titles
 GAP = 10    # space between panels
 PAD = 8     # space inside them
 
@@ -63,11 +65,12 @@ def set_styles(root):
               foreground=[("disabled", MUTED)], lightcolor=[("disabled", DISABLED)],
               darkcolor=[("disabled", DISABLED)])
     # the two big choices on the first screen. the one picked last is dark blue
-    style.configure("Card.TButton", font=BOLD, padding=(24, 20), anchor="center",
-                    justify="center")
+    style.configure("Card.TButton", padding=(24, 32), anchor="center")
     style.configure("Chosen.Card.TButton", background=NAVY, foreground="white",
                     lightcolor=NAVY, darkcolor=NAVY, focuscolor="white")
     style.map("Chosen.Card.TButton", background=[("active", NAVY)])
+    # small buttons that sit inside a dark blue header
+    style.configure("Header.TButton", padding=(8, 0))
     style.configure("TScrollbar", background=BUTTON, troughcolor=PANEL, arrowcolor=TEXT,
                     gripcount=0, **flat)
     style.map("TScrollbar", background=[("disabled", PANEL), ("active", BUTTON_HOVER)],
@@ -84,8 +87,10 @@ def make_panel(parent, title):
     # a bordered box with a dark blue title. returns the box and the area inside it
     box = tk.Frame(parent, bg=PANEL, highlightbackground=BORDER, highlightcolor=BORDER,
                    highlightthickness=1)
-    tk.Label(box, text=title, bg=NAVY, fg="white", font=BOLD, anchor="w", padx=PAD,
-             pady=4).pack(fill="x")
+    box.header = tk.Frame(box, bg=NAVY)
+    box.header.pack(fill="x")
+    tk.Label(box.header, text=title, bg=NAVY, fg="white", font=BOLD, padx=PAD, pady=4).pack(
+        side="left")
     inside = tk.Frame(box, bg=PANEL, padx=PAD, pady=PAD)
     inside.pack(fill="both", expand=True)
     return box, inside
@@ -297,10 +302,10 @@ class ChatWindow:
             row=0, column=0, columnspan=2)
         self.cards = {}
         for column, (mode, text) in enumerate((
-                ("host", "Host a chat\n\nWait for someone\nto connect to you"),
-                ("join", "Join a chat\n\nConnect to someone\nwho is hosting"))):
+                ("host", "Host a chat"),
+                ("join", "Join a chat"))):
             card = make_button(inside, text, lambda mode=mode: self.choose(mode))
-            card.config(style="Card.TButton")
+            card.config(style="Card.TButton", width=16)
             card.grid(row=1, column=column, sticky="nsew", pady=16,
                       padx=(0, GAP // 2) if column == 0 else (GAP // 2, 0))
             card.bind("<Return>", lambda event, mode=mode: self.choose(mode))
@@ -341,9 +346,15 @@ class ChatWindow:
         box.pack(fill="x", pady=(0, GAP))
         self.leave_button = make_button(inside, "Disconnect", self.leave)
         self.leave_button.pack(side="right", padx=(PAD, 0))
-        self.banner = tk.Label(inside, bg=PANEL, fg=NAVY, font=BOLD, anchor="w", justify="left",
-                               wraplength=500)
-        self.banner.pack(side="left", fill="x")
+        # what the other person needs to join. it's beside the button, on the right
+        self.details = tk.Label(inside, bg=PANEL, fg=NAVY, font=FONT, anchor="e", padx=0)
+        self.details.pack(side="right", padx=(PAD, 0))
+        # the message gets all the space that's left, and wraps if that isn't enough
+        self.banner = tk.Label(inside, bg=PANEL, fg=NAVY, font=FONT, anchor="w", justify="left",
+                               padx=0)
+        self.banner.pack(side="left", fill="x", expand=True)
+        self.banner.bind("<Configure>",
+                         lambda event: self.banner.config(wraplength=event.width))
 
     def build_status_panel(self):
         box, inside = make_panel(self.root, "Status")
@@ -352,15 +363,13 @@ class ChatWindow:
 
     def build_info_panel(self):
         box, inside = make_panel(self.chat_page, "Info")
-        box.pack(side="right", fill="y", padx=(GAP, 0))
+        self.info_box = box
         self.info = {}
-        # packed first so it's the last thing to disappear in a small window
-        make_button(inside, "Saved history (F2)", self.open_history).pack(side="bottom", fill="x")
         for name in ("Your name", "Other user", "Status", "Time connected", "Messages sent",
                      "Messages received", "Total messages"):
             tk.Label(inside, text=name, bg=PANEL, fg=MUTED, font=FONT, padx=0, pady=0).pack(
                 anchor="w")
-            value = tk.Label(inside, text="-", bg=PANEL, fg=NAVY, font=BOLD, anchor="w",
+            value = tk.Label(inside, text="-", bg=PANEL, fg=NAVY, font=FONT, anchor="w",
                              justify="left", width=20, wraplength=150, padx=0, pady=0)
             value.pack(anchor="w", pady=(0, 4))
             self.info[name] = value
@@ -368,6 +377,13 @@ class ChatWindow:
     def build_chat_panel(self):
         box, inside = make_panel(self.chat_page, "Conversation")
         box.pack(side="left", fill="both", expand=True)
+        self.chat_box = box
+        self.info_button = make_button(box.header, "Hide info", self.toggle_info)
+        history_button = make_button(box.header, "Saved history (F2)", self.open_history)
+        for button in (self.info_button, history_button):
+            button.config(style="Header.TButton")
+            button.pack(side="right", padx=(0, 4), pady=3)
+        self.toggle_info()    # starts out showing
         composer = tk.Frame(inside, bg=PANEL)
         composer.pack(side="bottom", fill="x", pady=(PAD, 0))
         make_label(composer, "Press Enter to send").pack(anchor="w", pady=(0, 2))
@@ -425,6 +441,15 @@ class ChatWindow:
         else:
             self.disconnect()
 
+    def toggle_info(self):
+        # hidden or not, the numbers keep updating. the conversation fills any free space
+        if self.info_box.winfo_manager():
+            self.info_box.pack_forget()
+            self.info_button.config(text="Show info")
+        else:
+            self.info_box.pack(side="right", fill="y", padx=(GAP, 0), before=self.chat_box)
+            self.info_button.config(text="Hide info")
+
     # --- what the buttons and shortcuts do ---
     def connect(self):
         if self.state != "idle":
@@ -441,6 +466,7 @@ class ChatWindow:
             return
         if hosting:
             def open_connection(notify, cancel):
+                self.events.put(("details", f"IP: {get_local_ip()}  |  Port: {port}"))
                 return host_chat(port, username, notify, cancel)
         else:
             def open_connection(notify, cancel):
@@ -504,6 +530,8 @@ class ChatWindow:
         self.leave_button.config(text=words.get(state, "Disconnect"),
                                  state="disabled" if state == "stopping" else "normal")
         self.send_button.config(state="normal" if state == "connected" else "disabled")
+        if state != "connecting":
+            self.details.config(text="")
         if state == "connecting":
             self.banner.config(text="Starting...")
         elif state == "connected":
@@ -522,6 +550,7 @@ class ChatWindow:
             return
         for value in self.info.values():
             value.config(text="-")
+        self.info["Your name"].config(text=self.username.get().strip() or "-")
         words = {"idle": "Not connected", "connecting": "Connecting", "stopping": "Cancelling"}
         self.info["Status"].config(text=words.get(self.state, "-"))
 
@@ -562,9 +591,12 @@ class ChatWindow:
                 self.show_error(text)
             else:
                 self.add_status(level, text)
-                # while connecting, these say where to connect or what we're waiting for
                 if level == "INFO" and self.state == "connecting":
-                    self.banner.config(text=text)
+                    hosting = self.mode == "host"
+                    self.banner.config(text="Waiting for someone to join" if hosting else text)
+        elif kind == "details":
+            if self.state == "connecting":
+                self.details.config(text=data)
         elif kind == "connected" and self.state == "connecting":
             self.connection = data
             self.posts = 0
