@@ -9,7 +9,7 @@ CS 2520 – Python for Programmers, final project.
 
 ### Team members
 
-Sebastian Legaspi, Ismael Perez, Brett Waldherr
+Sebastian Legaspi, Ismael Perez, Brett Waldherr, Alexander Nguyen
 
 ## Features
 
