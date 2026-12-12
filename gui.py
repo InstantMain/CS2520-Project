@@ -1,4 +1,4 @@
-# PyChat, window version. for the terminal version, run main.py instead.
+# PyChat, window version. pychat.py starts this too. for the terminal version, run pychat_cli.py.
 #
 # tkinter only works from the main thread, so all networking happens in background threads.
 # they never touch the window. instead they put events in a queue, and poll() reads the
@@ -208,7 +208,6 @@ def add_my_post(text, message, number):
 
 
 def change_state(text, message_id, state):
-    # replace the state shown beside a message
     tag = "state-" + message_id
     where = text.tag_ranges(tag)
     if where:
@@ -441,7 +440,6 @@ class ChatWindow:
         focus.focus_set()
 
     def choose(self, mode):
-        # host or join was picked on the first page
         self.mode = mode
         for name, card in self.cards.items():
             card.config(style="Chosen.Card.TButton" if name == mode else "Card.TButton")
@@ -600,7 +598,6 @@ class ChatWindow:
         self.update_info()
 
     def state_text(self):
-        # the connection status in words
         if self.state == "connecting":
             return "Waiting for someone to join" if self.mode == "host" else "Connecting..."
         if self.state == "connected":
@@ -760,7 +757,6 @@ class FilterBar:
         return widget
 
     def show_date_boxes(self):
-        # only show the boxes that are needed
         mode = self.values["dates"].get()
         self.start_label.config(text="Day:" if mode == ON_DATE else "From:")
         for widgets, wanted in (((self.start_label, self.start), mode != ANY_DATE),
@@ -883,7 +879,6 @@ class HistoryWindow:
         self.text = make_text(area, 10)
         self.refresh()
 
-    # --- loading ---
     def load(self):
         # returns False if the saved files couldn't be read
         try:

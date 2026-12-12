@@ -95,7 +95,6 @@ def walk(pointer):
 
 
 def read_addresses(pointer):
-    # every ipv4 address in a list of addresses
     found = []
     for entry in walk(pointer):
         if entry.address.data and entry.address.length >= 8:
@@ -167,7 +166,6 @@ def list_adapters():
 
 
 def is_usable(ip):
-    # could another computer connect to this?
     try:
         address = ipaddress.IPv4Address(ip)
     except ValueError:

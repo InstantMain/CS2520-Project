@@ -1,5 +1,5 @@
 # PyChat, terminal version: one user hosts, the other joins, and they talk
-# directly over tcp. for the window version, run gui.py instead.
+# directly over tcp. for the window version, run pychat.py instead.
 # flow: pick a username -> host or join -> chat -> leave
 
 import sys
@@ -75,7 +75,6 @@ def confirm_delete(local, peer):
 
 
 def browse_history():
-    # pick a conversation, then a session
     conversations = list_conversations()
     if not conversations:
         notify("INFO", "No saved messages yet.")

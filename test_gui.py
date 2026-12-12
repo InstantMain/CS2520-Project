@@ -4,8 +4,12 @@ opens real chat windows (hidden) and makes them talk over 127.0.0.1
 '''
 import gc
 import json
+import os
 import re
+import runpy
 import socket
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -546,6 +550,23 @@ class HistoryWindowTests(WindowTest):
         with mock.patch.object(gui, "load_history", side_effect=PermissionError("locked")):
             self.open().open_history()
         self.popups.showerror.assert_called_once()
+
+
+class EntryPointTests(unittest.TestCase):
+    # pychat.py opens the window, pychat_cli.py the terminal, and importing either opens nothing
+    def test_importing_starts_nothing(self):
+        folder = os.path.dirname(os.path.abspath(gui.__file__))
+        code = "import pychat, pychat_cli, gui; print(pychat.main is gui.main)"
+        result = subprocess.run([sys.executable, "-c", code], cwd=folder, capture_output=True,
+                                text=True, timeout=30, stdin=subprocess.DEVNULL)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "True")    # no menu was printed
+
+    def test_pychat_py_opens_the_window(self):
+        folder = os.path.dirname(os.path.abspath(gui.__file__))
+        with mock.patch.object(gui, "main") as window:
+            runpy.run_path(os.path.join(folder, "pychat.py"), run_name="__main__")
+        window.assert_called_once_with()
 
 
 if __name__ == "__main__":

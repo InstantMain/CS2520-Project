@@ -48,7 +48,6 @@ def current_timestamp():
 
 
 def check_message(message):
-    # make sure a message has every field and that each one is valid
     if not isinstance(message, dict) or message.get("type") != "message":
         raise ValueError("not a chat message")
     clean = {

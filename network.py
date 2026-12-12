@@ -201,7 +201,6 @@ class Connection:
 
 # --- connecting: the host waits, the other user joins, then they trade usernames ---
 def start_connection(sock, username, cancel=None):
-    # trade usernames so each side knows who they're talking to
     connection = Connection(sock)
     try:
         sock.settimeout(POLL_TIME)

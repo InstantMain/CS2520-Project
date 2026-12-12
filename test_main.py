@@ -19,11 +19,11 @@ from unittest import mock
 
 import display
 import history
-import main
 import messages
 import network
+import pychat_cli
 
-PROGRAM = os.path.abspath(main.__file__)
+PROGRAM = os.path.abspath(pychat_cli.__file__)
 
 
 def free_port():
@@ -127,7 +127,7 @@ class SocketTests(TempFolderTest):
         connection, other = self.pair()
         sender = threading.Thread(target=lambda: (other.sendall(data), other.close()))
         sender.start()
-        main.listen(connection)
+        pychat_cli.listen(connection)
         sender.join()
         return self.output.getvalue()
 
@@ -163,7 +163,7 @@ class SocketTests(TempFolderTest):
     def test_quiet_connection_stays_open(self):
         connection, other = self.pair()
         connection.sock.settimeout(0.1)
-        listener = threading.Thread(target=main.listen, args=(connection,))
+        listener = threading.Thread(target=pychat_cli.listen, args=(connection,))
         listener.start()
         time.sleep(0.5)
         self.assertFalse(connection.closed.is_set())
@@ -240,7 +240,7 @@ class CtrlCTests(TempFolderTest):
     def run_program(self, *answers):
         threads = threading.active_count()
         with mock.patch("builtins.input", side_effect=list(answers)):
-            main.main()
+            pychat_cli.main()
         self.assertTrue(self.output.getvalue().endswith("goodbye!\n"))
         self.assertEqual(threading.active_count(), threads)
 
@@ -258,7 +258,7 @@ class CtrlCTests(TempFolderTest):
         presser = threading.Thread(target=press)
         presser.start()
         with mock.patch("builtins.input", side_effect=list(answers)):
-            main.main()
+            pychat_cli.main()
         presser.join()
         self.assertLess(time.time() - pressed[0], 2, "ctrl+c took too long")
         self.assertTrue(self.output.getvalue().endswith("goodbye!\n"))
@@ -318,7 +318,7 @@ class CtrlCTests(TempFolderTest):
         left, right = socket.socketpair()
         self.addCleanup(right.close)
         connection = make_connection(left)
-        with mock.patch.object(main, "host_chat", return_value=connection):
+        with mock.patch.object(pychat_cli, "host_chat", return_value=connection):
             self.run_program("seb", "1", "5050", *answers)
         self.assertTrue(connection.closed.is_set())
         self.assertEqual(right.recv(10), b"")
@@ -422,7 +422,7 @@ class HistoryTests(TempFolderTest):
         with mock.patch("builtins.open", side_effect=PermissionError("locked")):
             # the message still counts as sent, because only saving it failed
             self.assertTrue(network.send_message(connection, "hi", display.notify))
-            main.handle_command("/history", connection)
+            pychat_cli.handle_command("/history", connection)
         self.assertEqual(connection.sent, 1)
         self.assertIn("[WARNING] Could not save this message to local history.",
                       self.output.getvalue())
@@ -440,20 +440,20 @@ class HistoryTests(TempFolderTest):
                                        ("/history", "Hello there", "from before")):
             self.output.seek(0)
             self.output.truncate()
-            self.assertEqual(main.handle_command(command, connection), "skip")
+            self.assertEqual(pychat_cli.handle_command(command, connection), "skip")
             self.assertIn(shown, self.output.getvalue())
             self.assertNotIn(hidden, self.output.getvalue())
         with mock.patch("builtins.input", return_value=""):
-            main.handle_command("/clear", connection)
+            pychat_cli.handle_command("/clear", connection)
         self.assertEqual(len(history.load_history()), 4)
         with mock.patch("builtins.input", return_value="yes"):
-            main.handle_command("/clear", connection)
+            pychat_cli.handle_command("/clear", connection)
         self.assertIn("deletes 2 saved message(s)", self.output.getvalue())
         self.assertIn("seb with alex", self.output.getvalue())
         self.assertEqual(sorted(self.texts()), ["hello from before", "hello from sam"])
-        self.assertEqual(main.handle_command("/quit", connection), "quit")
-        self.assertEqual(main.handle_command("/nope", connection), "skip")
-        self.assertEqual(main.handle_command("hi", connection), "send")
+        self.assertEqual(pychat_cli.handle_command("/quit", connection), "quit")
+        self.assertEqual(pychat_cli.handle_command("/nope", connection), "skip")
+        self.assertEqual(pychat_cli.handle_command("hi", connection), "send")
 
     def test_browse_while_disconnected(self):
         self.save("alex", "read me later", make_connection())
@@ -461,7 +461,7 @@ class HistoryTests(TempFolderTest):
             self.output.seek(0)
             self.output.truncate()
             with mock.patch("builtins.input", side_effect=["seb", "3", *answers, "4"]):
-                main.main()
+                pychat_cli.main()
             self.assertIn("read me later", self.output.getvalue())
 
 
@@ -473,12 +473,12 @@ class StatisticsTests(TempFolderTest):
         for text in ("one", "", "x" * 501, "two"):
             network.send_message(connection, text, display.notify)
         for command in ("/help", "/info", "/history"):
-            main.handle_command(command, connection)
+            pychat_cli.handle_command(command, connection)
         good = json.dumps(messages.create_message("alex", "hi")).encode() + b"\n"
         fake = json.dumps(messages.create_message("sam", "hi")).encode() + b"\n"
         right.sendall(good + good + b"garbage\n" + fake)
         right.shutdown(socket.SHUT_WR)
-        main.listen(connection)
+        pychat_cli.listen(connection)
         info = connection.info()
         self.assertEqual((info["Messages sent"], info["Messages received"],
                           info["Total messages"]), ("2", "1", "3"))
@@ -704,10 +704,10 @@ class AckTests(TempFolderTest):
                 if not late:
                     connection.set_state(json.loads(line)["id"], network.DELIVERED)
             connection.sock.sendall.side_effect = sendall
-            with mock.patch.object(main, "receive_messages"), \
-                    mock.patch.object(main, "ACK_WAIT", 0.05), \
+            with mock.patch.object(pychat_cli, "receive_messages"), \
+                    mock.patch.object(pychat_cli, "ACK_WAIT", 0.05), \
                     mock.patch("builtins.input", side_effect=["hello", "/quit"]):
-                main.chat(connection)
+                pychat_cli.chat(connection)
             self.assertIn(expected, self.output.getvalue())
         self.assertIn("[WARNING] Unconfirmed, it may not have arrived: hello",
                       self.output.getvalue())
@@ -742,13 +742,13 @@ class WarningTests(TempFolderTest):
             if sent:
                 network.send_message(connection, "hi", display.notify)
             connection.sock.recv.side_effect = result
-            main.listen(connection)
+            pychat_cli.listen(connection)
             self.assertIn(expected, self.output.getvalue())
 
     def test_invalid_input(self):
         with mock.patch("builtins.input", side_effect=["", "seb", "9", "2", "", "1", "70000",
                                                        KeyboardInterrupt]):
-            main.main()
+            pychat_cli.main()
         for expected in ("[WARNING] Invalid username", "[WARNING] Choose 1, 2, 3, or 4.",
                          "[WARNING] The IP address cannot be empty.",
                          "[WARNING] The port must be a number"):
